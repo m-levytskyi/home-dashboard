@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function loadHooks() {
+function loadHooks(overrides = {}) {
   const html = fs.readFileSync(
     path.join(__dirname, "index.html"),
     "utf8"
@@ -28,9 +28,10 @@ function loadHooks() {
     console
   };
 
+  Object.assign(context, overrides);
   vm.runInNewContext(scriptMatch[1], context);
-  assert.ok(window.__dashboardTestHooks, "Test hooks must be exposed");
-  return window.__dashboardTestHooks;
+  assert.ok(context.window.__dashboardTestHooks, "Test hooks must be exposed");
+  return context.window.__dashboardTestHooks;
 }
 
 function loadWorkerHooks() {
@@ -523,4 +524,116 @@ test("FC Bayern calendar parser keeps Allianz Arena home matches only", function
       title: "FC Bayern München - Gegner"
     }
   ]);
+});
+
+
+test("winter decorations follow December through January 6 boundaries", function () {
+  const hooks = loadHooks();
+  for (const [date, expected] of [
+    ["2026-11-30T23:59:59", false], ["2026-12-01T00:00:00", true],
+    ["2026-12-31T23:59:59", true], ["2027-01-01T00:00:00", true],
+    ["2027-01-06T23:59:59", true], ["2027-01-07T00:00:00", false],
+    ["2027-04-04T12:00:00", false]
+  ]) {
+    assert.equal(hooks.isWinterHolidaySeason(new Date(date)), expected, date);
+  }
+});
+
+test("winter animation pauses, respects motion preferences, and remembers its toggle", function () {
+  let now = "2026-12-06T12:00:00";
+  class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
+  const events = {};
+  const timers = [];
+  const frames = new Map();
+  const stored = {};
+  let frameId = 0;
+  const context = {
+    setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {},
+    save() {}, restore() {}, translate() {}, rotate() {}, moveTo() {}, lineTo() {},
+    quadraticCurveTo() {}, closePath() {}, fillRect() {}
+  };
+  const elements = {};
+  for (const id of ["seasonal-decorations", "seasonal-canvas", "holiday-lights", "holiday-toggle"]) {
+    elements[id] = { hidden: true, setAttribute(name, value) { this[name] = value; } };
+  }
+  elements["seasonal-canvas"].getContext = () => context;
+  const motion = { matches: false, addEventListener(name, callback) { this.change = callback; } };
+  const document = {
+    hidden: false,
+    getElementById: id => elements[id],
+    addEventListener: (name, callback) => { events[name] = callback; }
+  };
+  const window = {
+    __HOME_DASHBOARD_TEST__: true, innerWidth: 768, innerHeight: 1024, devicePixelRatio: 2,
+    matchMedia: () => motion, addEventListener() {},
+    localStorage: { getItem: key => stored[key], setItem: (key, value) => { stored[key] = value; } },
+    requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame: id => frames.delete(id)
+  };
+  loadHooks({ window, document, Date: Clock, setInterval: callback => timers.push(callback) }).initSeasonalDecorations();
+  assert.equal(elements["seasonal-decorations"].hidden, false);
+  assert.equal(elements["holiday-toggle"].hidden, false);
+  assert.equal(elements["seasonal-canvas"].width, 1152, "canvas resolution is capped");
+  assert.match(elements["holiday-lights"].innerHTML, /class="bulb"/);
+  assert.equal(frames.size, 1);
+  // Render the scheduled frame, as a browser would.
+  const [id, callback] = frames.entries().next().value;
+  frames.delete(id);
+  callback(0);
+  assert.equal(frames.size, 1);
+  document.hidden = true;
+  events.visibilitychange();
+  assert.equal(frames.size, 0);
+  document.hidden = false;
+  events.visibilitychange();
+  events.visibilitychange();
+  assert.equal(frames.size, 1, "resume does not duplicate animation loops");
+  motion.matches = true;
+  motion.change();
+  assert.equal(frames.size, 0);
+  assert.equal(elements["seasonal-decorations"].hidden, false, "static lights remain visible");
+  elements["holiday-toggle"].onclick();
+  assert.equal(stored["dashboard-seasonal-decorations"], "off");
+  assert.equal(elements["seasonal-decorations"].hidden, true);
+  assert.equal(elements["holiday-toggle"]["aria-pressed"], "false");
+  elements["holiday-toggle"].onclick();
+  motion.matches = false;
+  motion.change();
+  assert.equal(frames.size, 1);
+  now = "2027-01-07T00:00:00";
+  timers[0]();
+  assert.equal(elements["seasonal-decorations"].hidden, true);
+  assert.equal(elements["holiday-toggle"].hidden, true);
+  assert.equal(frames.size, 0);
+  now = "2027-12-01T00:00:00";
+  timers[0]();
+  assert.equal(elements["seasonal-decorations"].hidden, false);
+  assert.equal(frames.size, 1);
+  for (const date of ["2027-12-31T12:00:00", "2027-03-28T12:00:00", "2027-10-31T12:00:00", "2027-11-01T12:00:00"]) {
+    now = date;
+    timers[0]();
+    assert.equal(elements["seasonal-decorations"].hidden, false, date);
+    assert.equal(frames.size, 1, "season changes keep one animation loop");
+    const [frameKey, render] = frames.entries().next().value;
+    frames.delete(frameKey);
+    render(1000 * (frameKey + 1));
+    assert.equal(frames.size, 1);
+    assert.ok(elements["holiday-lights"].innerHTML.length > 0);
+  }
+});
+
+
+test("approved holiday decorations use inclusive dates and New Year takes priority", function () {
+  const hooks = loadHooks();
+  for (const [date, expected] of [
+    ["2026-12-30T12:00:00", "winter"], ["2026-12-31T00:00:00", "new-year"],
+    ["2027-01-02T23:59:59", "new-year"], ["2027-01-03T00:00:00", "winter"],
+    ["2027-03-25T23:59:59", ""], ["2027-03-26T00:00:00", "easter"],
+    ["2027-03-29T23:59:59", "easter"], ["2027-03-30T00:00:00", ""],
+    ["2026-04-03T00:00:00", "easter"], ["2026-04-06T23:59:59", "easter"],
+    ["2026-10-23T23:59:59", ""], ["2026-10-24T00:00:00", "halloween"],
+    ["2026-10-31T23:59:59", "halloween"], ["2026-11-01T00:00:00", "autumn"],
+    ["2026-11-30T23:59:59", "autumn"], ["2026-12-01T00:00:00", "winter"],
+    ["2027-07-01T12:00:00", ""]
+  ]) assert.equal(hooks.decorationSeason(new Date(date)), expected, date);
 });
