@@ -81,6 +81,45 @@
       outline-offset: 3px;
     }
 
+    .holiday-toggle {
+      right: 52px;
+      font-size: 23px;
+      line-height: 1;
+    }
+
+    .holiday-toggle[hidden], #seasonal-decorations[hidden] { display: none; }
+
+    #seasonal-decorations {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 2;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    #seasonal-canvas { width: 100%; height: 100%; opacity: .65; }
+    body.night-mode #seasonal-canvas { opacity: .85; }
+
+    .holiday-lights {
+      position: absolute;
+      top: -3px;
+      left: 0;
+      width: 100%;
+      height: 39px;
+      overflow: visible;
+    }
+
+    .holiday-lights .wire { fill: none; stroke: #536454; stroke-width: 1.5; }
+    .holiday-lights .socket { fill: #536454; }
+    .holiday-lights .bulb { filter: url(#holiday-glow); }
+
+    @media (prefers-reduced-motion: reduce) {
+      #seasonal-canvas { display: none; }
+    }
+
     .time-line {
       display: block;
       width: 100%;
@@ -557,9 +596,14 @@
   </style>
 </head>
 <body>
+  <div id="seasonal-decorations" aria-hidden="true" hidden>
+    <canvas id="seasonal-canvas"></canvas>
+    <svg id="holiday-lights" class="holiday-lights" focusable="false"></svg>
+  </div>
   <main id="dashboard">
     <div class="left-column">
       <header class="top">
+        <button class="night-toggle holiday-toggle" id="holiday-toggle" type="button" aria-label="Saisonale Dekoration ausschalten" aria-pressed="true" title="Saisonale Dekoration ausschalten" hidden>❄</button>
         <button class="night-toggle" id="night-toggle" type="button" aria-label="Nachtmodus aktivieren" aria-pressed="false" title="Nachtmodus aktivieren"><svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M28.5 28.5A13 13 0 0 1 13 11a13 13 0 1 0 15.5 17.5Z"/></svg></button>
         <div class="time-line">
           <div id="time">--:--</div>
@@ -715,6 +759,210 @@
       var sunsets = [];
       var nightModeTimer = null;
       var manualNightMode = false;
+
+      // Seasonal decorations run locally, independently of weather and public-holiday APIs.
+      function isWinterHolidaySeason(date) {
+        return date.getMonth() === 11 || (date.getMonth() === 0 && date.getDate() <= 6);
+      }
+
+      function easterSunday(year) {
+        // Gregorian computus; construct local dates so DST does not shift the holiday.
+        var a = year % 19;
+        var b = Math.floor(year / 100);
+        var c = year % 100;
+        var d = Math.floor(b / 4);
+        var e = b % 4;
+        var f = Math.floor((b + 8) / 25);
+        var g = Math.floor((b - f + 1) / 3);
+        var h = (19 * a + b - d - g + 15) % 30;
+        var i = Math.floor(c / 4);
+        var k = c % 4;
+        var l = (32 + 2 * e + 2 * i - h - k) % 7;
+        var m = Math.floor((a + 11 * h + 22 * l) / 451);
+        var n = h + l - 7 * m + 114;
+        return new Date(year, Math.floor(n / 31) - 1, n % 31 + 1);
+      }
+
+      function decorationSeason(date) {
+        var month = date.getMonth();
+        var day = date.getDate();
+        if ((month === 11 && day === 31) || (month === 0 && day <= 2)) return "new-year";
+        if (isWinterHolidaySeason(date)) return "winter";
+        if (month === 9 && day >= 24) return "halloween";
+        if (month === 10) return "autumn";
+        if (month >= 2 && month <= 3) {
+          var easter = easterSunday(date.getFullYear());
+          var start = new Date(easter.getFullYear(), easter.getMonth(), easter.getDate() - 2);
+          var end = new Date(easter.getFullYear(), easter.getMonth(), easter.getDate() + 2);
+          if (date >= start && date < end) return "easter";
+        }
+        return "";
+      }
+
+      function initSeasonalDecorations() {
+        var layer = document.getElementById("seasonal-decorations");
+        var canvas = document.getElementById("seasonal-canvas");
+        var lights = document.getElementById("holiday-lights");
+        var button = document.getElementById("holiday-toggle");
+        var context = canvas.getContext ? canvas.getContext("2d") : null;
+        var motion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+        var enabled = true;
+        var active = false;
+        var season = "";
+        var frame = null;
+        var lastTime = null;
+        var width = 0;
+        var height = 0;
+        var flakes = [];
+        var canAnimate = context && window.requestAnimationFrame && window.cancelAnimationFrame;
+        try { enabled = window.localStorage.getItem("dashboard-seasonal-decorations") !== "off"; } catch (ignore) {}
+
+        function resize() {
+          width = window.innerWidth;
+          height = window.innerHeight;
+          // Cap the backing resolution for always-on tablet displays.
+          var ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+          canvas.width = Math.round(width * ratio);
+          canvas.height = Math.round(height * ratio);
+          if (context) context.setTransform(ratio, 0, 0, ratio, 0, 0);
+          flakes = [];
+          var count = Math.min(80, Math.max(24, Math.round(width * height / 16000)));
+          if (season === "halloween") count = 8;
+          if (season === "easter") count = 18;
+          for (var i = 0; i < count; i++) {
+            flakes.push({ x: Math.random() * width, y: Math.random() * height,
+              radius: 1 + Math.random() * 2.2, speed: 18 + Math.random() * 30,
+              phase: Math.random() * Math.PI * 2, opacity: .3 + Math.random() * .45 });
+          }
+          // Scalloped wire and individual coloured bulbs, sized consistently at any width.
+          var span = width / Math.max(2, Math.ceil(width / 180));
+          var markup = '<defs><filter id="holiday-glow" x="-150%" y="-100%" width="400%" height="300%"><feGaussianBlur stdDeviation="3"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>';
+          var colors = ["#ef6b62", "#eecb73", "#74ba91", "#7bafe1"];
+          for (var x = 0; x < width; x += span) {
+            markup += '<path class="wire" d="M' + x + ' 0 Q' + (x + span / 2) + ' 26 ' + (x + span) + ' 0"/>';
+            for (var j = 0; j < 4; j++) {
+              var t = (j + .5) / 4;
+              var bx = x + span * t;
+              var by = 52 * t * (1 - t);
+              markup += '<g transform="translate(' + bx + ' ' + by + ')"><rect class="socket" x="-2.5" width="5" height="5"/><ellipse class="bulb" cx="0" cy="10" rx="3.5" ry="6" fill="' + colors[j] + '"/></g>';
+            }
+          }
+          if (season !== "winter") {
+            markup = "";
+            for (var ornament = 0; ornament < width / 70; ornament++) {
+              var ox = 30 + ornament * 70;
+              var palette = ["#e7a5b8", "#99c9b0", "#b3b0dd", "#e8c980"];
+              if (season === "easter") {
+                markup += '<g transform="translate(' + ox + ' 19)"><ellipse rx="7" ry="10" fill="' + palette[ornament % 4] + '"/><path d="M-6 0h12M-4 5h8" stroke="#fff" stroke-width="2" fill="none"/><circle cx="24" cy="-7" r="6" fill="#edc8da"/><circle cx="24" cy="-7" r="2" fill="#eed48e"/></g>';
+              } else if (season === "halloween") {
+                markup += '<g transform="translate(' + ox + ' 19)"><path d="M0-8l2-5" stroke="#718657" stroke-width="3"/><ellipse rx="11" ry="9" fill="#d68b43"/><path d="M-6-2l3-3 2 3M2-2l3-3 2 3M-4 3l4 3 4-3" fill="none" stroke="#603d30" stroke-width="1.5"/></g>';
+              } else if (season === "autumn") {
+                markup += '<g transform="translate(' + ox + ' 18) rotate(25)"><path d="M0-12C16-6 12 7 0 12C-12 7-16-6 0-12" fill="#c68c48"/><path d="M0-9v24" stroke="#86623d" fill="none"/></g>';
+              } else {
+                markup += '<path d="M' + ox + ' 6l3 9 9 3-9 3-3 9-3-9-9-3 9-3Z" fill="#d6af57"/>';
+              }
+            }
+          }
+          lights.setAttribute("viewBox", "0 0 " + width + " 39");
+          lights.innerHTML = markup;
+        }
+
+        function draw(time) {
+          frame = window.requestAnimationFrame(draw);
+          if (lastTime !== null && time - lastTime < 1000 / 30) return;
+          var delta = lastTime === null ? 0 : Math.min((time - lastTime) / 1000, .1);
+          lastTime = time;
+          context.clearRect(0, 0, width, height);
+          context.fillStyle = "#fff";
+          context.strokeStyle = "rgba(136,167,186,.35)";
+          context.lineWidth = .6;
+          for (var i = 0; i < flakes.length; i++) {
+            var flake = flakes[i];
+            flake.phase += delta * .6;
+            flake.x += Math.sin(flake.phase) * delta * 9;
+            flake.y += flake.speed * delta;
+            if (flake.y > height + 5) { flake.y = -5; flake.x = Math.random() * width; }
+            if (flake.x < -5) flake.x = width + 5;
+            if (flake.x > width + 5) flake.x = -5;
+            context.globalAlpha = flake.opacity;
+            context.beginPath();
+            if (season === "winter") {
+              context.arc(flake.x, flake.y, flake.radius, 0, Math.PI * 2);
+              context.fill();
+              context.stroke();
+            } else {
+              context.save();
+              context.translate(flake.x, flake.y);
+              context.rotate(Math.sin(flake.phase) * .8);
+              if (season === "halloween") {
+                context.fillStyle = "#797084";
+                context.moveTo(-9, -4);
+                context.quadraticCurveTo(-4, -5, -2, 0);
+                context.lineTo(0, -3);
+                context.lineTo(2, 0);
+                context.quadraticCurveTo(4, -5, 9, -4);
+                context.lineTo(5, 3);
+                context.lineTo(0, 1);
+                context.lineTo(-5, 3);
+                context.closePath();
+                context.fill();
+              } else if (season === "autumn" || season === "easter") {
+                context.fillStyle = season === "autumn" ? ["#c58a43", "#b96940", "#d5a450"][i % 3] : ["#dfa5be", "#b6b0d7", "#9cbea3"][i % 3];
+                var size = season === "autumn" ? flake.radius * 2.5 : flake.radius * 1.5;
+                context.moveTo(0, -size);
+                context.quadraticCurveTo(size * 1.6, 0, 0, size);
+                context.quadraticCurveTo(-size * 1.6, 0, 0, -size);
+                context.fill();
+              } else {
+                context.fillStyle = ["#d6af57", "#d9b8cb", "#97b9b1"][i % 3];
+                context.fillRect(-flake.radius, -flake.radius * 2, flake.radius * 2, flake.radius * 4);
+              }
+              context.restore();
+            }
+          }
+          context.globalAlpha = 1;
+        }
+
+        function sync() {
+          var nextSeason = decorationSeason(new Date());
+          var changed = season !== nextSeason;
+          season = nextSeason;
+          var nextActive = !!season && enabled;
+          button.hidden = !season;
+          button.textContent = season === "winter" ? "❄" : season === "easter" ? "❀" : season === "halloween" ? "☾" : season === "autumn" ? "❧" : "✦";
+          button.setAttribute("aria-pressed", enabled ? "true" : "false");
+          button.title = enabled ? "Saisonale Dekoration ausschalten" : "Saisonale Dekoration einschalten";
+          button.setAttribute("aria-label", button.title);
+          layer.hidden = !nextActive;
+          if (nextActive && (!active || changed)) resize();
+          active = nextActive;
+          var animate = active && !document.hidden && !(motion && motion.matches) && canAnimate;
+          if (animate && frame === null) {
+            lastTime = null;
+            frame = window.requestAnimationFrame(draw);
+          } else if (!animate && frame !== null) {
+            window.cancelAnimationFrame(frame);
+            frame = null;
+            lastTime = null;
+            context.clearRect(0, 0, width, height);
+          }
+        }
+
+        button.onclick = function () {
+          enabled = !enabled;
+          try { window.localStorage.setItem("dashboard-seasonal-decorations", enabled ? "on" : "off"); } catch (ignore) {}
+          sync();
+        };
+        window.addEventListener("resize", function () { if (active) resize(); }, false);
+        document.addEventListener("visibilitychange", sync, false);
+        if (motion) {
+          if (motion.addEventListener) motion.addEventListener("change", sync);
+          else if (motion.addListener) motion.addListener(sync);
+        }
+        sync();
+        // Refresh the season on a dashboard that stays open across midnight.
+        setInterval(sync, 60000);
+      }
 
       function requestJSON(url, callback) {
         var xhr = new XMLHttpRequest();
@@ -2061,6 +2309,10 @@
 
       if (typeof window !== "undefined") {
         window.__dashboardTestHooks = {
+          decorationSeason: decorationSeason,
+          easterSunday: easterSunday,
+          isWinterHolidaySeason: isWinterHolidaySeason,
+          initSeasonalDecorations: initSeasonalDecorations,
           extractLocations: extractLocations,
           locationId: locationId,
           locationType: locationType,
@@ -2094,6 +2346,7 @@
       }
 
       if (!(typeof window !== "undefined" && window.__HOME_DASHBOARD_TEST__)) {
+        initSeasonalDecorations();
         var arenaDemo = initArenaDemo();
         if (!arenaDemo) updateClock();
         fitClock();
